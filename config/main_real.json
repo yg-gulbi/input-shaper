@@ -1,0 +1,20 @@
+{
+  "a1_floor_xyz_mm": null,
+  "board_yaw_deg": null,
+  "ball_to_a1_mm": null,
+  "pickup_tcp_mm_deg": null,
+  "tcp_minus_support_mm": null,
+  "approach_mm": null,
+  "block_height_mm": null,
+  "maze_seed": null,
+  "tcp_min_xyz_mm": null,
+  "tcp_max_xyz_mm": null,
+  "placement_margin_mm": null,
+  "tracking_limit_mm": 2.0,
+  "entry_speed_mm_s": 10.0,
+  "vertical_speed_mm_s": 5.0,
+  "horizontal_speed_mm_s": 40.0,
+  "acceleration_mm_s2": 80.0,
+  "damping_ratio": 0.0,
+  "shaper": "zvdd"
+}

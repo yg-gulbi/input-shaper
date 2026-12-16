@@ -1,0 +1,12 @@
+{
+  "fixed_ball_xyz_mm": [282.0, 161.875, 18.0],
+  "start_offset_xyz_mm": [0.0, -24.0, -6.0],
+  "block_height_mm": 25.0,
+  "virtual_tool_offset_mm": 0.0,
+  "entry_speed_mm_s": 20.0,
+  "vertical_speed_mm_s": 10.0,
+  "horizontal_speed_mm_s": 40.0,
+  "acceleration_mm_s2": 80.0,
+  "damping_ratio": 0.0,
+  "shaper": "zvd"
+}

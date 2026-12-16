@@ -1,0 +1,25 @@
+{
+  "pickup_tcp_mm_deg": null,
+  "seated_tcp_xyz_mm": null,
+  "jog_lower_z_mm": null,
+  "lift_mm": 39.0,
+  "vertical_speed_mm_s": 10.0,
+  "horizontal_speed_mm_s": 40.0,
+  "acceleration_mm_s2": 80.0,
+  "servol_limits": null,
+  "shaper": "zvd",
+  "length_mm": 150.0,
+  "damping_ratio": 0.0,
+  "measured_period_s": null,
+  "robot_namespace": "/dsr01",
+  "remote_ros": {
+    "domain_id": 10,
+    "discovery_server": ";172.24.0.136:11811",
+    "driver_pc_ip": null
+  },
+  "jog_gripper": "c1_do",
+  "tcp_name": "GripperDA_v1",
+  "tool_name": "Tool Weight",
+  "rg2_close_mm": null,
+  "rg2_hold_range_mm": null
+}

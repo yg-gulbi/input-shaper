@@ -1,0 +1,17 @@
+# Local runs, generated reports and archives
+logs/
+*.log
+/experiments/
+/output/
+/maze/results/
+/maze/hard/results/
+*.zip
+
+# Python and local configuration
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.env
+.env.*
+!.env.example

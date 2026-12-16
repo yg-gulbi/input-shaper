@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>레고 미로 · Input Shaper</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+:root{--ink:#122d46;--dim:#526a7b;--brand:#124b70;--line:#d6e0e4;--orange:#f06518;--green:#008465;--red:#d8364c}
+body{margin:0;color:var(--ink);background:#f2f6f7;font:16px/1.5 "Noto Sans CJK KR","Malgun Gothic",sans-serif;word-break:keep-all;letter-spacing:-.025em}
+button,a{font:inherit;cursor:pointer;color:inherit;letter-spacing:inherit}
+button{background:white;border:1px solid var(--line);border-radius:9px;padding:7px 12px;font-size:14px;font-weight:600}
+button:hover, a:hover{box-shadow:0 0 0 2px #79acc7}
+button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+button:disabled{cursor:default;opacity:.45}
+a{text-decoration:none}
+h1,h2,p{margin:0}
+h1{font-size:clamp(24px,3vw,34px);line-height:1.25;letter-spacing:-.05em}
+h2{font-size:19px}
+small,.secondary{font-size:14px;color:var(--dim)}
+.eyebrow{font:700 13px/1.5 Arial,sans-serif;letter-spacing:.14em;color:#236988;margin-bottom:5px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+main{width:min(1090px,96%);margin:auto;padding:20px 0}
+header{margin-bottom:20px}
+.view{display:grid;grid-template-columns:1.48fr 1fr;gap:18px}
+.panel{background:white;border:1px solid var(--line);border-radius:16px;padding:19px 22px}
+.aside{display:flex;flex-direction:column;gap:14px}
+.aside .panel:last-child{flex:auto}
+.nav{border-radius:10px;background:#fff;padding:9px 15px;border:1px solid var(--line);font-size:15px;font-weight:bold}
+.seed{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:10px}
+.seed button{padding:8px 3px;font:600 16px Arial}
+.pill{color:#11614d;background:#dff5ec;border-radius:6px;font-size:14px;font-weight:bold;padding:3px 9px}
+.legend{display:flex;align-items:center;flex-wrap:wrap;gap:15px;font-weight:500;font-size:14px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.key{font:700 13px/22px Arial;text-align:center;background:var(--green);color:white;width:22px;height:22px;border-radius:50%}
+.key.end{background:var(--red)}
+.key.line{height:5px;background:var(--orange);border-radius:3px}
+.key.band{height:13px;border-radius:3px;background:#ffdda8}
+.map{position:relative;max-width:min(100%,64vh);margin:12px auto 8px;aspect-ratio:1}
+.map svg,.mini svg{display:block;width:100%;height:auto}
+.map svg{cursor:crosshair}
+.map [role=button]{cursor:pointer;outline:none}
+.map [role=button]:focus rect,.map [role=button]:hover rect{stroke:#0889a1;stroke-width:2.2;fill:#0889a1;fill-opacity:.08}
+.board .legend{justify-content:center}
+.hint{min-height:24px;font-size:14px;margin:9px 0;color:var(--dim)}
+.hint.error{color:#bf243e;font-weight:600}
+#cup.blocked{color:#af2f39;font-weight:600}
+.hard .seed button{font-size:14px}
+.hard #route{font-size:16px;line-height:1.65}
+.hard .eyebrow{color:#b05220}
+.hard .tile .pill{color:#913b10;background:#ffead8}
+@media(max-width:480px){.hard #mapTitle{font-size:16px}.hard .board .secondary{font-size:12px}}
+.modes{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.modes button{font-size:16px}
+.stats{display:grid;grid-template-columns:1.18fr .7fr 1fr;border-block:1px solid var(--line);padding:14px 0;margin-bottom:12px}
+.stats strong{display:block;font:bold 24px/1.35 Arial;letter-spacing:-.035em}
+.stats b{font-size:14px;margin-left:3px;font-weight:500}
+#route{font:bold 17px/1.7 Arial;color:var(--brand);margin:5px 0 12px;overflow-wrap:anywhere;min-height:56px}
+#parts{font-size:15px;padding:8px 0 14px;font-variant-numeric:tabular-nums;word-spacing:3px}
+#reduced{margin-top:6px}
+.actions{display:flex;justify-content:space-between;gap:7px}
+.actions button{flex:auto}
+#save{color:white;background:var(--brand)}
+footer{font-size:14px;color:var(--dim);margin:13px 0 0}
+#all{max-width:1920px;margin:auto;padding:30px 40px}
+#all header{display:flex;align-items:end;justify-content:space-between;gap:12px;margin-bottom:22px}
+#all .legend{font-size:18px;gap:24px}
+#all h1{font-size:38px}
+#all .eyebrow{font-size:16px}
+#tiles{display:grid;grid-template-columns:repeat(5,1fr);gap:18px}
+.tile{background:white;padding:15px;border:1px solid #d6e1e6;border-radius:15px;display:block;box-shadow:0 3px 5px #12365406}
+.tile strong{font:bold 21px Arial;letter-spacing:.015em}
+.tile .row{margin-bottom:11px}
+.tile .stat{display:flex;justify-content:space-between;align-items:baseline;margin-top:8px}
+.tile .stat b{font:bold 21px Arial;letter-spacing:-.025em}
+.tile .stat span{font-size:18px;color:var(--dim)}
+.tile .pill{font-size:16px}
+#all footer{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:18px;margin-top:18px}
+[hidden]{display:none!important}
+@media(max-width:1510px){#tiles{grid-template-columns:repeat(3,1fr)}#all header{align-items:start;flex-direction:column}}
+@media(max-width:950px){.view{grid-template-columns:1.2fr 1fr}.panel{padding:14px}.view,.aside{gap:10px}.legend{gap:10px}.stats strong{font-size:20px}#tiles{grid-template-columns:repeat(2,1fr)}#all{padding:18px}#all h1{font-size:28px}}
+@media(max-width:760px){.view{display:flex;flex-direction:column}.aside{display:contents}.aside .panel:first-child{order:-1}.map{max-width:520px}.nav{padding:7px 9px;font-size:14px}main{padding:12px 0}header{margin-bottom:12px}.eyebrow{font-size:11px}#route{min-height:0}.tile{padding:9px}.tile .pill,.tile .stat span{font-size:13px}.tile strong,.tile .stat b{font-size:15px}#all .legend,#all footer{font-size:14px;gap:10px}#tiles{gap:9px}.stats strong{font-size:23px}}
+@media(max-width:480px){#all{padding:12px}.tile .stat{flex-direction:column;gap:3px}.tile .row{flex-wrap:wrap;gap:2px}.legend{font-size:13px;gap:7px}.legend span{gap:3px}h1{font-size:22px}.panel{padding:12px}.seed{margin-top:7px}.modes button{padding:7px}.stats strong{font-size:20px}.stats b{font-size:12px}}
+</style>
+<main id="single">
+<header class="row"><div><div class="eyebrow">INPUT SHAPER &nbsp; / &nbsp; ARM NAVIGATION</div>
+<h1 id="title">레고 미로 경로 탐색</h1></div><a class="nav" href="#all">10개 맵 비교 ↗</a></header>
+<div class="view">
+<section class="panel board">
+<div class="row"><h2 id="mapTitle"></h2><span class="secondary">24 × 24 스터드 &nbsp;·&nbsp; 385 mm</span></div>
+<div id="board" class="map"></div>
+<div class="legend"><span><i class="key">S</i>출발</span><span><i class="key end">G</i>목적지</span>
+<span><i class="key line"></i>직각 경로</span><span><i class="key band"></i>공이 지나는 폭</span></div>
+</section>
+<div class="aside">
+<section class="panel">
+<div class="row"><h2>미로 선택</h2><span class="secondary">시드 번호</span></div>
+<div class="seed" id="seeds"></div>
+</section>
+<section class="panel">
+<div class="modes"><button id="startMode"></button><button id="goalMode"></button></div>
+<div id="hint" class="hint" role="status"></div>
+<div class="stats" aria-live="polite">
+<div><small>이동 거리</small><strong id="length"></strong></div>
+<div><small>회전</small><strong id="turns"></strong></div>
+<div><small>최소 벽 여유</small><strong id="gap"></strong></div>
+</div>
+<div class="row"><h2>직각 경로점</h2><span class="pill" id="check"></span></div>
+<p class="secondary" id="reduced"></p>
+<p id="route"></p>
+<p class="secondary" id="cup"></p>
+<p id="parts"></p>
+<div class="actions"><button id="reset">경로 초기화</button><button id="save">좌표 JSON 저장</button></div>
+</section>
+</div></div>
+<footer>판 아래쪽이 로봇 방향입니다. 벽 여유는 Ø38 mm 공이 중심선을 따를 때의 평면 계산값입니다. 진동과 실기 오차는 포함하지 않습니다.</footer>
+</main>
+<section id="all" hidden>
+<header><div><div class="eyebrow">INPUT SHAPER &nbsp; / &nbsp; A* &nbsp; + &nbsp; 90°</div>
+<h1 id="galleryTitle">레고 미로 10종 &nbsp;·&nbsp; 직각 경로 시험</h1></div>
+<div class="legend"><span><i class="key">S</i>A1 출발</span><span><i class="key end">G</i><span id="endLabel">D4 도착</span></span><span><i class="key line"></i>공 중심 경로</span><span>24 × 24 &nbsp;·&nbsp; 385 × 385 mm</span></div></header>
+<div id="tiles"></div>
+<footer><span><span id="widthLabel">통로 폭 64.17 mm</span> &nbsp;·&nbsp; 공 Ø38 mm &nbsp;·&nbsp; 컵 받침 Ø56 mm</span><span>평면 경로 기준 &nbsp;·&nbsp; 공의 흔들림과 실기 오차 제외</span></footer>
+</section>
+<script>
+"use strict";
+const data=__MAZE_DATA__;
+const $=id=>document.getElementById(id);
+const tag=n=>String(n).padStart(2,'0');
+const bends=r=>Math.max(0,r.path.length-2);
+const format=v=>Number(v.toFixed(2)).toString();
+const finish=data.hard?'E5':'D4', labels=data.hard?'ABCDE':'ABCD';
+if(data.hard){
+  document.body.classList.add('hard');
+  document.title=$('title').textContent='고난도 레고 미로';
+  $('galleryTitle').textContent='고난도 미로 10종　·　직각 회전 14~18회';
+  $('endLabel').textContent=finish+' 도착';
+  $('widthLabel').textContent='통로 폭 48.13 / 64.17 mm';
+}
+let map=data.maps.at(-1), start='A1', goal=finish, mode='goal';
+const at=(m,id)=>[m.nodes[id][0]*20,480-m.nodes[id][1]*20];
+const xy=(m,id)=>at(m,id).join(',');
+function picture(m,s,g,mini=false){
+  const r=s&&g?m.routes[s][g]:null, id=(mini?'t':'b')+m.seed;
+  const poly=r?r.path.map(k=>xy(m,k)).join(' '):'';
+  const dot=(name,fill,bevel,top)=>`<pattern id="${id+name}" width="20" height="20" patternUnits="userSpaceOnUse">
+    <rect width="20" height="20" fill="${fill}"/>
+    <circle cx="10" cy="11.4" r="5.85" fill="${bevel}"/>
+    <circle cx="10" cy="9.7" r="5.65" fill="${top}"/>
+    <path d="M5.4 8A5 5 0 0 1 13.2 6" fill="none" stroke="#fff" opacity=".32" stroke-width="1.1"/>
+  </pattern>`;
+  let svg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${mini?'0 0 480 480':'-28 -3 512 512'}" aria-label="시드 ${m.seed} 미로">
+  <defs>
+  ${dot('floor','#f1f5f4','#dfe7e6','#f9fbfa')}
+  ${dot('edge','#35536c','#183247','#4b6b84')}
+  ${dot('post','#21435f','#102d44','#365d7a')}
+  ${dot('wall','#29658a','#144567','#3c7b9e')}
+  <marker id="${id}tip" viewBox="0 0 12 12" markerWidth="18" markerHeight="18" refX="6" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path fill="#e9580b" d="M1 0L12 6 1 12 3.5 6Z"/></marker>
+  </defs><rect width="480" height="480" rx="4" fill="url(#${id}floor)"/>`;
+  for(const [x,y,w,h] of m.walls){
+    const type=x===0||y===0||x+w===24||y+h===24?'edge':w===h?'post':'wall';
+    svg+=`<rect class="brick" x="${20*x+.45}" y="${480-20*(y+h)+.45}" width="${20*w-.9}" height="${20*h-.9}" rx="2" fill="url(#${id+type})" stroke="#14334e" stroke-width="1"/>`;
+  }
+  if(!mini){
+    for(let i=0;i<labels.length;i++){
+      const [x,y]=at(m,labels[i]+(i+1));
+      svg+=`<g fill="#4b687b" font-family="Arial" font-size="16" font-weight="bold" text-anchor="middle"><text x="${x}" y="502">${labels[i]}</text><text x="-16" y="${y+6}">${i+1}</text></g>`;
+    }
+    for(const k in m.nodes){
+      const [x,y]=at(m,k);
+      svg+=`<circle cx="${x}" cy="${y}" r="5.8" stroke="white" stroke-width="2.3" fill="#7d99a9"/>`;
+    }
+  }
+  if(r&&r.path.length>1){
+    svg+=`<g fill="none" stroke-linecap="round"><polyline points="${poly}" stroke="#ffda9d" stroke-width="${20*data.ball_diameter_mm/data.pitch_mm}" stroke-linejoin="round" opacity=".72"/>
+    <polyline class="centerline" points="${poly}" stroke="#f46919" stroke-width="${mini?10:7}"/></g>`;
+    for(const k of r.path.slice(1,-1)){
+      const [x,y]=at(m,k);
+      svg+=`<circle cx="${x}" cy="${y}" r="${mini?7:6}" stroke="#ea5b0b" stroke-width="4" fill="#fff"/>`;
+    }
+    for(let i=1;i<r.path.length;i++){
+      const [x,y]=at(m,r.path[i-1]),[u,v]=at(m,r.path[i]);
+      svg+=`<path d="M${x} ${y}L${(x+u)/2} ${(y+v)/2}" stroke="none" fill="none" marker-end="url(#${id}tip)"/>`;
+    }
+  }
+  for(const k of new Set([g,s])){
+    if(!k) continue;
+    const [x,y]=at(m,k), color=k===s?'#008465':'#d8364c';
+    if(k===g&&!mini&&m.cup_gap_mm[k]>0)svg+=`<circle cx="${x}" cy="${y}" r="${10*data.cup_diameter_mm/data.pitch_mm}" fill="none" stroke="#d8364c" stroke-width="1.8" stroke-dasharray="4 4"/>`;
+    svg+=`<circle cx="${x}" cy="${y}" r="${mini?23:19}" stroke="white" stroke-width="3" fill="${color}"/>
+    <text x="${x}" y="${y+(mini?9:7)}" font-family="Arial" text-anchor="middle" font-size="${mini?26:20}" font-weight="bold" fill="white">${s===g?'＝':k===s?'S':'G'}</text>`;
+  }
+  if(!mini){
+    for(const k in m.nodes){
+      const [x,y]=at(m,k);
+      const dx=data.hard&&x%20?29:39, dy=data.hard&&y%20?29:39;
+      svg+=`<g role="button" aria-label="${k}" tabindex="0" data-node="${k}"><title>${k} · ${m.cup_gap_mm[k]>0?'컵 배치 가능':'공만 통과 가능'}</title><rect x="${x-dx}" y="${y-dy}" width="${2*dx}" height="${2*dy}" rx="7" fill="transparent"/></g>`;
+    }
+  }
+  return svg+'</svg>';
+}
+
+function render(){
+  $('mapTitle').textContent='SEED '+tag(map.seed)+'　'+(start||'–')+' → '+(goal||'–');
+  $('board').innerHTML=picture(map,start,goal);
+  for(const b of $('seeds').children)b.setAttribute('aria-pressed',Number(b.textContent)===map.seed);
+  $('startMode').textContent='출발지　'+(start||'선택');
+  $('goalMode').textContent='목적지　'+(goal||'선택');
+  for(const k of ['start','goal'])$(k+'Mode').setAttribute('aria-pressed',mode===k);
+  const r=start&&goal?map.routes[start][goal]:null;
+  const unit=(n,u)=>n+'<b>'+u+'</b>';
+  $('length').innerHTML=r?unit(format(r.length_mm),'mm'):'–';
+  $('gap').innerHTML=r?unit(r.gap_mm.toFixed(2),'mm'):'–';
+  $('turns').innerHTML=r?unit(bends(r),'회'):'–';
+  $('hint').classList.remove('error');
+  $('hint').textContent='지도에서 '+(mode==='start'?'출발지':'목적지')+'로 쓸 칸을 누르세요.';
+  $('route').textContent=r?r.path.join(' → '):'–';
+  $('reduced').textContent=r?'A* '+(r.steps+1)+'점 → 직선 위 중간점 제거 후 '+r.path.length+'점':'';
+  $('check').textContent=!r?'선택 대기':r.steps?'공과 벽 접촉 없음':'이동 없음';
+  const blocked=goal && map.cup_gap_mm[goal]<=0;
+  $('cup').classList.toggle('blocked',!!blocked);
+  $('cup').textContent=!goal?'컵 위치 미지정':blocked?'공만 이동 가능 · 컵 받침이 벽과 '+(-map.cup_gap_mm[goal]).toFixed(2)+' mm 겹칩니다.':'컵 받침과 벽 사이 여유　'+map.cup_gap_mm[goal].toFixed(2)+' mm';
+  $('parts').textContent='벽 1단　'+Object.entries(map.bricks).map(([k,v])=>k.replace('x','×')+' '+v+'개').join(' · ');
+  $('save').disabled=!r;
+}
+function choose(k){
+  if(mode==='start')start=k;else goal=k;
+  if(k)mode=start?'goal':'start';
+  render();
+}
+$('board').onclick=event=>{
+  const node=event.target.closest('[data-node]');
+  if(node){choose(node.dataset.node);return}
+  if(event.target.classList.contains('brick')){
+    choose(null);
+    $('hint').classList.add('error');
+    $('hint').textContent='벽 위입니다. 빈칸의 중심을 선택하세요.';
+  }else{
+    $('hint').textContent='통로 위의 점이나 경로점이 있는 칸을 선택하세요.';
+  }
+};
+$('board').onkeydown=event=>{
+  if(event.target.dataset.node && ['Enter',' '].includes(event.key)){
+    event.preventDefault();
+    const k=event.target.dataset.node;
+    choose(k);
+    $('board').querySelector('[data-node="'+k+'"]').focus();
+  }
+};
+$('startMode').onclick=()=>{mode='start';render()};
+$('goalMode').onclick=()=>{mode='goal';render()};
+$('reset').onclick=()=>{start='A1';goal=finish;mode='goal';render()};
+$('save').onclick=()=>{
+  const route=map.routes[start][goal];
+  const obj={seed:map.seed,frame:data.frame,wall_format:data.wall_format,pitch_mm:data.pitch_mm,
+             walls:map.walls,bricks:map.bricks,...route,base_xy_mm:route.path.map(k=>map.base_xy_mm[k]),
+             cup_gap_mm:map.cup_gap_mm[goal],cup_fits:map.cup_gap_mm[goal]>0,hard:data.hard};
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(obj,null,2)],{type:'application/json'}));
+  a.download=(data.hard?'maze_hard_':'maze_')+tag(map.seed)+'_'+start+'_'+goal+'.json';a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+};
+for(const m of data.maps){
+  const b=document.createElement('button');
+  b.textContent=tag(m.seed);
+  b.onclick=()=>{map=m;history.replaceState(null,'','#seed-'+m.seed);render()};
+  $('seeds').append(b);
+  const r=m.routes.A1[finish];
+  const a=document.createElement('a');
+  a.className='tile';
+  a.href='#seed-'+m.seed;
+  a.innerHTML=`<div class="row"><strong>SEED ${tag(m.seed)}</strong><span class="pill">회전 ${bends(r)}회</span></div>
+  <div class="mini">${picture(m,'A1',finish,true)}</div>
+  <div class="stat"><b>${format(r.length_mm)} mm</b><span>여유 ${r.gap_mm.toFixed(2)} mm</span></div>`;
+  $('tiles').append(a);
+}
+function page(){
+  const all=location.hash==='#all';
+  $('all').hidden=!all;
+  $('single').hidden=all;
+  if(!all){
+    map=data.maps.find(m=>'#seed-'+m.seed===location.hash)||data.maps.at(-1);
+    $('reset').click();
+  }
+  window.scrollTo(0,0);
+}
+window.onhashchange=page;
+page();
+</script>
+</html>
