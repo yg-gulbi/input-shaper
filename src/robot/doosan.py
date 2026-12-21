@@ -235,9 +235,11 @@ class DriverStatus(DoosanStatus):
 class ArmStream(DoosanStatus):
     tracking_limit_mm = 5.
 
-    def __init__(self, node, cfg, *, cancelled=None, progress=None):
+    def __init__(self, node, cfg, *, cancelled=None, progress=None, tracking=None):
         super().__init__(node, cfg["robot_namespace"], cancelled)
         self.cfg, self.progress = cfg, progress
+        # ("cmd"|"fb", monotonic 시각, pose)를 받는 화면용 콜백. 판정에는 쓰지 않는다.
+        self.tracking = tracking
         self.clients[srv.GetCurrentVelx] = node.create_client(srv.GetCurrentVelx, self.base + "aux_control/get_current_velx")
         self.clients[srv.MoveStop] = node.create_client(srv.MoveStop, self.base + "motion/move_stop")
         self.pub = node.create_publisher(ServolStream, self.base + "servol_stream", 1)
@@ -364,6 +366,8 @@ class ArmStream(DoosanStatus):
                                   if error_mm > self.tracking_limit_mm else "자세 한도 0.25° 초과")
                         raise RuntimeError(f"TCP 추종 오차 초과 · {reason}")
                     feedback = (receipt.requested - start, *actual)
+                    if self.tracking is not None:
+                        self.tracking(("fb", receipt.requested, tuple(actual)))
             msg.pos = pose
             self._check_cancelled()
             before = monotonic()
@@ -379,6 +383,8 @@ class ArmStream(DoosanStatus):
             after = monotonic()
             # 후속 조회가 실패해도 main이 이 구간의 발행 이력을 보고 정지할 수 있어야 한다.
             trace.append((part.name, t, elapsed, self.width, *pose, *feedback))
+            if self.tracking is not None and i % 5 == 0:
+                self.tracking(("cmd", start + t, tuple(pose)))
             log.record("publish", "ok", planned_s=t, publish_begin_s=before, publish_end_s=after, cmd=pose)
             # 로컬 발행이 끝난 목표를 기준으로 조회한다. 제어기의 수신·적용 시각과는 다르다.
             if i % 10 == 0 and self.pending_position is None:
@@ -398,10 +404,10 @@ class ArmStream(DoosanStatus):
 
 
 class Doosan(ArmStream):
-    def __init__(self, node, cfg, *, cancelled=None, progress=None, jog_only=False):
+    def __init__(self, node, cfg, *, cancelled=None, progress=None, tracking=None, jog_only=False):
         if SetCommand is None:
             raise RuntimeError("폭 제어용 onrobot_rg_msgs가 없습니다.")
-        super().__init__(node, cfg, cancelled=cancelled, progress=progress)
+        super().__init__(node, cfg, cancelled=cancelled, progress=progress, tracking=tracking)
         self.jog_only = jog_only
         if not jog_only:
             self.clients[SetCommand] = node.create_client(SetCommand, "/onrobot/sendCommand")

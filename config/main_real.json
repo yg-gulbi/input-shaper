@@ -14,7 +14,7 @@
   "entry_speed_mm_s": 10.0,
   "vertical_speed_mm_s": 5.0,
   "horizontal_speed_mm_s": 40.0,
-  "acceleration_mm_s2": 80.0,
+  "acceleration_mm_s2": 300.0,
   "damping_ratio": 0.0,
   "shaper": "zvdd"
 }

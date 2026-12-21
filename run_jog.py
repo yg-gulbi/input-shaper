@@ -1,4 +1,4 @@
-"""M0609 test_mode 수평 이동 패널. 그리퍼를 조작하지 않는다."""
+"""M0609 수동 모드 수평 이동 패널. 이동 중에는 그리퍼를 조작하지 않는다. RG2 출력은 정지 중 '집기'·'열기'로만 바꾼다."""
 
 import argparse
 from datetime import datetime
@@ -9,12 +9,13 @@ import os
 from pathlib import Path
 import signal
 import sys
+from time import monotonic
 
 from PyQt5.QtCore import QEvent, QProcess, Qt, QTimer
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout,
-    QLabel, QMessageBox, QPushButton, QShortcut, QVBoxLayout, QWidget,
+    QLabel, QPushButton, QShortcut, QVBoxLayout, QWidget,
 )
 
 from src.input_shaper.shapers import ORDERS, shaper_name
@@ -23,6 +24,7 @@ from src.robot.jog_worker import JogWorker, SetupWorker
 from src.robot.remote_client import RemoteWorker
 from src.trajectory.jog import DIRECTIONS, JogPlan
 from src.trajectory.jog_plot import JogPlot
+from src.trajectory.track_plot import TrackPlot
 
 
 ROOT = Path(__file__).resolve().parent
@@ -45,6 +47,7 @@ QPushButton:pressed { background:#dbeaff; }
 QPushButton:checked, QPushButton#primary { background:#2364e8; color:white; border-color:#2364e8; }
 QPushButton#primary:hover, QPushButton:checked:hover { background:#1352cc; }
 QPushButton#direction { font-size:16px; min-height:62px; }
+QPushButton#grip { font-size:15px; min-height:44px; background:white; }
 QPushButton#direction:pressed { background:#2364e8; border-color:#2364e8; color:white; }
 QPushButton#stop { color:white; background:#d73e47; border-color:#d73e47;
                    font-size:16px; min-height:62px; }
@@ -80,7 +83,7 @@ def button(text, action, name=""):
 def mode_tabs(layout, automatic):
     """두 화면에서 같은 위치에 활성 모드 표시와 전환 버튼을 놓는다."""
     for is_main, text, width in ((True, "main   ·   자동 경로", 150),
-                                 (False, "test_mode   ·   수동 조작", 185)):
+                                 (False, "수동 모드", 150)):
         if automatic == is_main:
             item = label(text, "preview")
             item.setAlignment(Qt.AlignCenter)
@@ -154,6 +157,9 @@ class JogWindow(QWidget):
         self.link_blocked = False
         self.current_tcp = None
         self.switching = False
+        self.pending_grip = None
+        self.pending_route = None
+        self.trip = None
         # C-1은 등록 전까지 화면 표시용 상대 경로만 갖는다. 실기 워커에서는 거부한다.
         self.plan = JogPlan(cfg, execute and not self.c1)
         if virtual or self.c1:
@@ -167,7 +173,7 @@ class JogWindow(QWidget):
         self.setObjectName("window")
         self.setWindowTitle(f"Input Shaper · 가상 M0609 · {cfg['robot_namespace']}" if virtual else "Input Shaper · 진자 이동 제어")
         self.setStyleSheet(STYLE)
-        self.resize(970, 664)
+        self.resize(1240, 920)
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 9, 16, 10)
         root.setSpacing(9)
@@ -194,7 +200,7 @@ class JogWindow(QWidget):
         if not execute:
             header.addWidget(self.reset)
         root.addLayout(header)
-        self.steps = (StepBar("통신 확인", "TCP 확인", "위치 등록", "이동 설정", "방향 조작", "종료")
+        self.steps = (StepBar("통신 확인", "툴·그리퍼", "방향 조작", "종료")
                       if self.c1 else StepBar("가상 팔 연결" if virtual else "이동 설정", "방향 조작", "종료"))
         root.addWidget(self.steps)
         self.report = label("", "report")
@@ -207,17 +213,23 @@ class JogWindow(QWidget):
         self.probe = QProcess(self)
         self.probe.finished.connect(self.check_finished)
         self.probe.errorOccurred.connect(self.check_error)
+        self.grip_button = button("집기", lambda: self.gripper_command("close"), "grip")
+        self.grip_button.setToolTip("RG2 닫힘 · DO1/2/3 = (1, 0, 0) · 툴·TCP가 다르면 함께 맞춥니다.")
+        self.release_button = button("열기", lambda: self.gripper_command("open"), "grip")
+        self.release_button.setToolTip("RG2 열림 · DO1/2/3 = (0, 0, 1) · 툴·TCP가 다르면 함께 맞춥니다.")
+        self.prep_buttons = (self.grip_button, self.release_button)
+        self.prep = QProcess(self)
+        self.prep.finished.connect(self.prepare_finished)
+        self.prep.errorOccurred.connect(self.prepare_error)
         setup = QHBoxLayout()
         if self.c1:
-            self.tcp_button = button("TCP 전환", lambda: self.start_setup(True), "reset")
             self.register_button = button("현재 위치 등록", lambda: self.start_setup(False), "reset")
             setup.addWidget(self.check)
-            setup.addWidget(self.tcp_button)
-            setup.addWidget(self.register_button)
+            self.register_button.hide()
         else:
             setup.addWidget(label("진자 이동 제어", "heading"))
         setup.addStretch()
-        setup.addWidget(label("현재 높이 유지   ·   그리퍼 조작 없음"))
+        setup.addWidget(label("이동 중 자세 유지   ·   그리퍼 조작 없음"))
         root.addLayout(setup)
 
         body = QHBoxLayout()
@@ -251,6 +263,13 @@ class JogWindow(QWidget):
         left.addLayout(values)
         frame = "시작점 기준 상대좌표" if self.plan.relative and not (virtual or self.c1) else "BASE 절대좌표"
         left.addWidget(label(f"TCP 명령 위치   ·   {frame}"))
+        track_title = QHBoxLayout()
+        track_title.addWidget(label("속도 추종   ·   실시간", "heading"))
+        track_title.addStretch()
+        track_title.addWidget(label("목표 = 설정 속도  /  실제 = 피드백 위치 차분 (약 10 Hz)"))
+        left.addLayout(track_title)
+        self.track = TrackPlot()
+        left.addWidget(self.track, 1)
 
         right = panel(body, QVBoxLayout, 5)
         right.setSpacing(8)
@@ -292,14 +311,38 @@ class JogWindow(QWidget):
         self.tail = label("", "timing")
         self.tail.setAlignment(Qt.AlignCenter)
         right.addWidget(self.tail)
+        self.route_map = None
+        self.route_buttons = {}
+        if self.c1 and not self.controller:
+            try:
+                from src.trajectory.real_route import RealRoute
+                self.route_map = RealRoute(cfg.get("real_map") or ROOT / "maze" / "real" / "map_20261218.json")
+            except Exception as exc:
+                logging.warning("real map unavailable: %s", exc)
+        if self.route_map is not None:
+            auto = QHBoxLayout()
+            auto.addWidget(label("실물 미로 자동 주행", "heading"))
+            auto.addStretch()
+            for which, text in (("goal", "목표 구멍으로"), ("home", "출발지로 복귀")):
+                b = button(text, lambda _=False, w=which: self.drive_route(w), "grip")
+                b.setToolTip(f"{self.route_map.path.name} 지도에서 벽을 피하는 직각 경로 · 현재 높이·자세 유지 · "
+                             "꼭짓점마다 정지 · 선택한 속도와 셰이퍼 적용")
+                self.route_buttons[which] = b
+                auto.addWidget(b)
+            right.addSpacing(8)
+            right.addLayout(auto)
         right.addStretch()
         pad = QGridLayout()
         pad.setSpacing(8)
+        if self.c1 and not self.controller:
+            pad.addWidget(self.grip_button, 0, 0, Qt.AlignBottom)
+            pad.addWidget(self.release_button, 0, 2, Qt.AlignBottom)
         self.arrows = {}
-        for name, row, col, text in (("forward", 0, 1, "↑  전진\n+X"),
-                                     ("left", 1, 0, "←  좌\n+Y"),
-                                     ("right", 1, 2, "우  →\n−Y"),
-                                     ("back", 2, 1, "↓  후진\n−X")):
+        moves = [("forward", 0, 1, "↑  전진\n+X"), ("left", 1, 0, "←  좌\n+Y"),
+                 ("right", 1, 2, "우  →\n−Y"), ("back", 2, 1, "↓  후진\n−X")]
+        if self.c1:
+            moves += [("up", 2, 0, "▲  올리기\n+Z"), ("down", 2, 2, "▼  내리기\n−Z")]
+        for name, row, col, text in moves:
             b = DirectionButton(text)
             b.setObjectName("direction")
             b.setFocusPolicy(Qt.NoFocus)
@@ -330,6 +373,8 @@ class JogWindow(QWidget):
         footer.addLayout(info, 1)
         self.start_button = button("가상 팔 연결" if virtual else "수평 이동 시작", self.begin, "primary")
         self.finish_button = button("시험 종료" if virtual else "이동 종료", self.finish, "reset")
+        if self.c1:
+            self.start_button.hide()
         for b in (self.start_button, self.finish_button):
             b.setFixedSize(145, 52)
             footer.addWidget(b)
@@ -338,6 +383,22 @@ class JogWindow(QWidget):
     def guide_step(self):
         state = self.state
         last = len(self.steps.names)
+        if self.c1:
+            if state == "done":
+                self.steps.show_step(last, complete=True, action=self.check)
+            elif state in ("setup", "moving", "holding", "jog", "braking", "route"):
+                self.steps.show_step(3)
+            elif state == "stopping":
+                self.steps.show_step(self.steps.current, blocked=True)
+            elif state == "preparing":
+                self.steps.show_step(2)
+            elif self.link_blocked or state == "error":
+                self.steps.show_step(1, blocked=state == "error", action=self.check)
+            elif self.current_tcp and self.current_tcp != "GripperDA_v1":
+                self.steps.show_step(2)
+            else:
+                self.steps.show_step(1, action=self.check)
+            return
         if state == "done":
             self.steps.show_step(last, complete=True, action=self.register_button if self.c1 else self.reset)
         elif state in ("holding", "jog", "braking"):
@@ -356,7 +417,7 @@ class JogWindow(QWidget):
         elif self.current_tcp == "GripperDA_v1":
             self.steps.show_step(3, action=self.register_button)
         elif self.current_tcp:
-            self.steps.show_step(2, action=self.tcp_button)
+            self.steps.show_step(2)
         else:
             self.steps.show_step(1, action=self.check)
 
@@ -372,9 +433,14 @@ class JogWindow(QWidget):
                                      (not self.c1 or self.outputs is not None and not self.link_blocked))
         if self.c1:
             available = not self.link_blocked and state in ("ready", "error", "done")
-            self.tcp_button.setEnabled(available and self.current_tcp != "GripperDA_v1")
             self.register_button.setEnabled(available and self.current_tcp in (None, "GripperDA_v1"))
-        self.stop.setEnabled(state in ("moving", "holding", "jog", "braking", "setup"))
+            idle = (not self.controller and state in ("ready", "error", "done", "holding")
+                    and self.probe.state() == QProcess.NotRunning and self.prep.state() == QProcess.NotRunning)
+            for b in self.prep_buttons:
+                b.setEnabled(idle)
+        self.stop.setEnabled(state in ("moving", "holding", "jog", "braking", "setup", "route"))
+        for b in self.route_buttons.values():
+            b.setEnabled(state == "holding")
         self.reset.setEnabled(state in ("done", "error"))
         for w in (*self.shapers.buttons(), self.speed, *self.speed_adjust):
             w.setEnabled(state in ("ready", "holding"))
@@ -385,11 +451,6 @@ class JogWindow(QWidget):
     def start_setup(self, switch):
         if (not self.c1 or self.link_blocked or self.state not in ("ready", "done", "error")
                 or self.probe.state() != QProcess.NotRunning):
-            return
-        if switch and QMessageBox.question(
-                self, "실기 TCP 전환", f"{self.plan.cfg['robot_namespace']} · 빈 그리퍼와 작업 중단 상태를 확인하세요.\n"
-                "필요하면 수동 모드로 바꿔 GripperDA_v1을 선택한 뒤 자동으로 복귀합니다.\n전환할까요?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         self.outputs = None
         self.switching = switch
@@ -415,7 +476,7 @@ class JogWindow(QWidget):
                 self.current_tcp = "GripperDA_v1"
                 self.controls("ready")
                 self.message.setText("GripperDA_v1 전환 확인")
-                self.hint.setText("원하는 높이에서 정지를 확인하고 ‘현재 위치 등록’을 누르세요. 자동 주행은 main으로 돌아가세요.")
+                self.hint.setText("‘실기 통신 확인’을 누르면 현재 위치에서 수동 세션을 엽니다.")
                 return
             self.plan = JogPlan.from_ready(self.plan.cfg, job.pose)
             self.plan.set_speed(self.speed.value())
@@ -423,10 +484,9 @@ class JogWindow(QWidget):
             self.show_pose(self.plan.ready)
             self.outputs = job.outputs
             self.current_tcp = "GripperDA_v1"
-            self.message.setText(f"시작점 등록 완료   ·   Z {self.plan.ready[2]:.2f} mm   ·   DO {self.outputs}")
-            self.hint.setText("줄 길이·속도·셰이퍼를 확인하고 ‘수평 이동 시작’을 누르세요. 방향 버튼을 눌러야 움직입니다.")
             logging.info("C1 registered ready=%s DO=%s", self.plan.ready, self.outputs)
             self.controls("ready")
+            self.begin()
         except Exception as exc:
             self.link_blocked = True
             self.controls("error")
@@ -440,7 +500,7 @@ class JogWindow(QWidget):
     def check_robot(self):
         if not self.check.isEnabled():
             return
-        self.auto_button.setEnabled(False)
+        # 조회는 읽기 전용이라 main 전환 시 끊고 넘어간다(ModeWindow.to_main).
         self.check.setEnabled(False)
         self.start_button.setEnabled(False)
         self.reset.setEnabled(False)
@@ -448,8 +508,7 @@ class JogWindow(QWidget):
             self.steps.show_step(1)
             self.warning.hide()
             self.message.setText("실기 상태 조회 중")
-            self.hint.setText("TCP와 그리퍼 출력을 확인합니다. 이전 위치 등록은 해제됩니다.")
-            self.tcp_button.setEnabled(False)
+            self.hint.setText("TCP와 그리퍼 출력을 확인한 뒤 현재 위치에서 수동 세션을 엽니다.")
             self.register_button.setEnabled(False)
         ns = self.plan.cfg["robot_namespace"]
         self.report.setText(f"{ns}  ·  로봇과 RG2 상태 조회 중  ·  동작 명령 없음")
@@ -488,17 +547,71 @@ class JogWindow(QWidget):
                 pass
             if blocked:
                 self.message.setText("실기 조작 잠김")
-                self.hint.setText("왼쪽 조회 결과에서 차단 사유를 확인하고 조치한 뒤 ‘실기 통신 확인’을 다시 누르세요.")
+                self.hint.setText("툴·TCP·그리퍼 출력이 원인이면 ‘집기’ 또는 ‘열기’를 누르세요. 그 외 사유는 조치 후 ‘실기 통신 확인’.")
                 self.controls("error")
             elif self.current_tcp == "GripperDA_v1":
-                self.message.setText("통신 정상   ·   GripperDA_v1 확인 완료")
-                self.hint.setText("원하는 높이에 맞추고 정지한 뒤 ‘현재 위치 등록’을 누르세요. 이 위치는 수동 전용입니다.")
+                self.message.setText("통신 정상   ·   현재 위치에서 수동 세션 시작 중")
+                self.hint.setText("현재 자세를 유지한 채 방향 버튼과 올리기·내리기로만 움직입니다.")
             elif self.current_tcp:
                 self.message.setText(f"현재 TCP   {self.current_tcp}   →   GripperDA_v1 필요")
-                self.hint.setText("그리퍼가 비었고 다른 작업이 끝났는지 확인한 뒤 ‘TCP 전환’을 누르세요.")
+                self.hint.setText("‘집기’ 또는 ‘열기’를 누르면 TCP를 GripperDA_v1으로 함께 맞춥니다.")
         self.report.setText(f"{datetime.now():%H:%M:%S} 조회  ·  {report}")
         self.report.show()
         self.controls(self.state)
+        if self.c1 and not self.link_blocked and self.current_tcp == "GripperDA_v1":
+            self.start_setup(False)
+
+    def prep_idle(self):
+        return (self.c1 and not self.controller and self.state in ("ready", "done", "error")
+                and self.probe.state() == QProcess.NotRunning and self.prep.state() == QProcess.NotRunning)
+
+    def gripper_command(self, action):
+        if self.c1 and not self.controller and self.state == "holding":
+            # 세션은 등록 시 출력을 고정한다. 세션을 닫은 뒤 출력을 바꾸고 다시 연다.
+            self.pending_grip = action
+            self.finish()
+            return
+        if not self.prep_idle():
+            return
+        self.start_prep(action, False, "RG2 여는 중" if action == "open" else "RG2 닫는 중")
+
+    def start_prep(self, gripper, gripper_only, text):
+        self.outputs = None
+        self.report.hide()
+        self.controls("preparing")
+        self.message.setText(text)
+        self.hint.setText("제어기 응답을 기다리는 중입니다. 끝나면 자동으로 상태를 다시 조회합니다.")
+        ns = self.plan.cfg["robot_namespace"]
+        logging.info("prepare START namespace=%s gripper=%s gripper_only=%s", ns, gripper, gripper_only)
+        args = [str(ROOT / "prepare_robot.py"), "--namespace", ns, "--gripper", gripper]
+        if gripper_only:
+            args.append("--gripper-only")
+        if self.config_path:
+            args.extend(["--config", str(self.config_path)])
+        self.prep.start(sys.executable, args)
+
+    def prepare_error(self, error):
+        if error == QProcess.FailedToStart:
+            self.prepare_finished(1, QProcess.CrashExit)
+
+    def prepare_finished(self, code, exit_status):
+        report = bytes(self.prep.readAllStandardOutput()).decode(errors="replace").strip()
+        errors = bytes(self.prep.readAllStandardError()).decode(errors="replace").strip()
+        logging.info("prepare END code=%s status=%s report=%s stderr=%s", code, exit_status, report, errors)
+        if exit_status == QProcess.CrashExit or not report:
+            report = "준비 프로세스 오류 · 실행 로그를 확인하세요. 펜던트에서 모드와 TCP를 확인하세요."
+        self.report.setText(f"{datetime.now():%H:%M:%S} 준비  ·  {report}")
+        self.report.show()
+        if self.closing:
+            self.window().close()
+            return
+        self.controls("error" if code != 0 else "ready")
+        if code != 0:
+            self.message.setText("준비 실패   ·   왼쪽 결과 확인")
+            self.hint.setText("원인을 해결한 뒤 다시 준비하거나 펜던트에서 설정하세요.")
+            return
+        self.message.setText("준비 완료   ·   상태 재조회 중")
+        self.check_robot()
 
     def filter_input(self):
         name = self.shapers.checkedButton().property("shaper")
@@ -522,6 +635,7 @@ class JogWindow(QWidget):
 
     def reset_preview(self):
         self.path = [(0.0, 0.0)]
+        self.track.clear()
         self.origin = None if self.virtual else self.plan.ready
         if self.virtual or self.c1:
             self.plot.set_path(self.path)
@@ -555,17 +669,8 @@ class JogWindow(QWidget):
         if (self.state != "ready" or self.probe.state() != QProcess.NotRunning
                 or (self.c1 and (self.link_blocked or self.outputs is None))):
             return
-        if self.c1 and self.outputs[0]:
-            answer = QMessageBox.question(
-                self, "그리퍼 상태 확인",
-                f"{self.plan.cfg['robot_namespace']}   ·   DO1/2/3 = {self.outputs}\n"
-                "출력값만으로는 실제 파지 여부를 알 수 없습니다.\n"
-                "손잡이 파지 상태와 현재 높이의 이동 경로를 직접 확인했습니까?\n"
-                "그리퍼를 조작하지 않고 방향 버튼만 활성화합니다.",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            logging.info("Manual gripper check DO=%s confirmed=%s", self.outputs, answer == QMessageBox.Yes)
-            if answer != QMessageBox.Yes:
-                return
+        if self.c1:
+            logging.info("Manual session start DO=%s", self.outputs)
         self.report.hide()
         self.controls("moving")
         self.hint.setText("정지를 누르면 이번 세션을 중단합니다.")
@@ -574,7 +679,12 @@ class JogWindow(QWidget):
             self.worker = RemoteWorker("jog", dict(pose=self.plan.ready, outputs=self.outputs))
         else:
             self.worker = JogWorker(self.plan, self.folder, self.execute, self.virtual, outputs=self.outputs)
+        self.track.clear()
         self.worker.progress.connect(self.show_pose)
+        if isinstance(self.worker, JogWorker):
+            self.worker.reached.connect(self.route_corner)
+        if isinstance(self.worker, JogWorker):
+            self.worker.tracked.connect(self.track.add_sample)
         self.worker.status.connect(self.message.setText)
         self.worker.arrived.connect(self.arrived)
         self.worker.failed.connect(self.failure)
@@ -584,13 +694,20 @@ class JogWindow(QWidget):
     def arrived(self, pose):
         if self.worker.cancelled.is_set():
             return
+        finished_route = self.state == "route"
+        if finished_route:
+            self.track.set_target(monotonic(), 0.0)
+            logging.info("route END at %s", pose)
         self.pose = pose
         self.show_pose(pose)
         if self.path[-1] != self.point:
             self.path.append(self.point)
-        self.message.setText(f"방향 조작 가능   ·   Z {pose[2]:.2f} mm 유지")
+        self.message.setText(f"{self.trip.name} 도착   ·   Z {pose[2]:.2f} mm" if finished_route else
+                             f"방향 조작 가능   ·   Z {pose[2]:.2f} mm")
         self.hint.setText("방향 버튼을 길게 누르세요. 놓으면 선택한 설정으로 감속합니다.")
         self.controls("holding")
+        if self.pending_route:
+            self.run_pending_route()
         if self.virtual:
             logging.info("virtual UI ready · %s", self.message.text())
 
@@ -612,7 +729,8 @@ class JogWindow(QWidget):
         shaper, length = self.filter_input()
         self.active = self.plan.hold(self.pose, direction, shaper, length)
         self.controls("jog")
-        self.message.setText(f"{DIRECTIONS[direction][0]} 이동 중")
+        self.track.set_target(monotonic(), self.active.speed)
+        self.message.setText(f"{DIRECTIONS[direction][0]} 이동 중   ·   {self.active.speed:g} mm/s")
         self.hint.setText("버튼을 놓으면 같은 셰이퍼로 정지 명령을 처리합니다.")
         self.watch.start()
         if self.controller:
@@ -623,6 +741,41 @@ class JogWindow(QWidget):
                      direction, self.active.speed, self.active.ramp_s, shaper,
                      self.plan.cfg["length_mm"] if length is None else length,
                      "measured" if length is None else "length")
+
+    def drive_route(self, which):
+        if self.state != "holding" or self.route_map is None or self.controller:
+            return
+        shaper, length = self.filter_input()
+        _, taps = self.plan.profile(shaper, length)
+        try:
+            trip = self.route_map.trip(self.pose, which, self.plan.speed,
+                                       self.plan.cfg["acceleration_mm_s2"], taps)
+        except ValueError as exc:
+            self.message.setText("자동 주행 불가")
+            self.hint.setText(str(exc))
+            logging.warning("route refused %s: %s", which, exc)
+            return
+        self.trip = trip
+        self.controls("route")
+        seconds = sum(p.ticks for p in trip.parts) * 0.01
+        self.message.setText(f"{trip.name}(으)로 주행 중   ·   {trip.length_mm:.0f} mm · 구간 {len(trip.parts)}개 · 약 {seconds:.0f} s")
+        tight = [k for k, v in trip.tight.items() if v]
+        self.hint.setText("꼭짓점마다 정지합니다. 정지 또는 Esc로 중단." +
+                          (" 끝점 근처는 지도상 벽 여유가 빠듯합니다." if tight else ""))
+        self.track.set_target(monotonic(), self.plan.speed)
+        logging.info("route START %s points=%s", which, trip.points)
+        self.worker.commands.put_nowait(trip)
+
+    def run_pending_route(self):
+        which, self.pending_route = self.pending_route, None
+        if which:
+            self.drive_route(which)
+
+    def route_corner(self, pose):
+        self.pose = pose
+        self.show_pose(pose)
+        if self.path[-1] != self.point:
+            self.path.append(self.point)
 
     def check_button(self):
         if not self.active:
@@ -637,6 +790,7 @@ class JogWindow(QWidget):
         if not self.active:
             return
         self.active.release()
+        self.track.set_target(monotonic(), 0.0)
         if self.controller:
             self.worker.release()
         self.watch.stop()
@@ -682,12 +836,14 @@ class JogWindow(QWidget):
         self.watch.stop()
         self.active = None
         if self.error:
+            self.pending_route = None
+        if self.error:
             if self.c1:
                 self.outputs = None
                 self.link_blocked = True
                 self.warning.setText(f"수동 이동 중단\n{self.error}")
                 self.warning.show()
-                self.message.setText("실제 정지와 파지 상태 확인 → 실기 통신 확인 → 현재 위치 재등록")
+                self.message.setText("실제 정지와 파지 상태 확인 후 ‘실기 통신 확인’")
                 self.hint.setText("추종 오차 원인을 점검하고 낮은 속도로 재검증하세요. 설정 속도는 그대로입니다."
                                   if "추종 오차" in self.error else "원인을 해결할 때까지 이동을 재개하지 마세요.")
             else:
@@ -695,14 +851,23 @@ class JogWindow(QWidget):
                 self.hint.setText(self.error)
             self.controls("error")
         else:
-            self.message.setText("수평 이동 종료   ·   높이와 그리퍼 상태 유지")
-            self.hint.setText("다시 시작하려면 현재 위치를 등록하세요." if self.c1 else
+            self.message.setText("이동 종료   ·   그리퍼 상태 유지")
+            self.hint.setText("다시 시작하려면 ‘실기 통신 확인’을 누르세요." if self.c1 else
                               "창을 다시 열어 주세요." if self.execute else "초기화하면 다시 시험할 수 있습니다.")
             self.controls("done")
+        grip, self.pending_grip = self.pending_grip, None
         if self.closing:
             self.window().close()
+        elif grip and not self.error:
+            self.start_prep(grip, False, "RG2 여는 중" if grip == "open" else "RG2 닫는 중")
 
     def closeEvent(self, event):
+        if self.prep.state() != QProcess.NotRunning:
+            # 모드 전환 도중 끊으면 수동 모드에 남을 수 있어 끝날 때까지 기다린다.
+            self.closing = True
+            self.message.setText("준비가 끝나면 창을 닫습니다.")
+            event.ignore()
+            return
         if self.setup_job is not None:
             self.closing = True
             self.abort()
@@ -723,7 +888,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=ROOT / "config/straight.json")
     parser.add_argument("--remote", action="store_true", help="remote_ros로 원격 드라이버 상태 조회")
-    parser.add_argument("--execute", action="store_true", help="실기 test_mode. 방향 버튼으로만 수평 이동")
+    parser.add_argument("--execute", action="store_true", help="실기 수동 모드. 방향 버튼으로만 수평 이동")
     parser.add_argument("--virtual", action="store_true", help="로컬 가상 M0609에 연결, RG2 없이 수평 이동")
     args = parser.parse_args()
     if args.virtual and (args.execute or args.remote):

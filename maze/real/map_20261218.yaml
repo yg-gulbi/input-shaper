@@ -1,0 +1,8 @@
+image: map_20261218.pgm
+mode: trinary
+resolution: 0.0020
+origin: [0.30179, -0.20841, 0.0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.25
+# 좌표계: 두산 BASE (m). 열 = +X(전진), 행 위쪽 = +Y(좌)

@@ -1,4 +1,4 @@
-"""BASE 좌표 한 축씩 이동한다. C-1은 등록된 위치에서 수평으로만 이동한다."""
+"""BASE 좌표 한 축씩 이동한다. C-1은 등록된 위치에서 수평 또는 수직으로 이동하고 자세는 유지한다."""
 
 from math import ceil, isfinite
 from time import monotonic
@@ -7,20 +7,28 @@ from src.input_shaper.shapers import PLAIN, impulses, period_s
 from src.trajectory.straight import DT, Segment, _number, _vector, validate_settings
 
 
-# 이름, BASE X 부호, BASE Y 부호
-DIRECTIONS = {"forward": ("전진", 1, 0), "back": ("후진", -1, 0),
-              "left": ("좌", 0, 1), "right": ("우", 0, -1)}
+# 이름, BASE X 부호, BASE Y 부호, BASE Z 부호
+DIRECTIONS = {"forward": ("전진", 1, 0, 0), "back": ("후진", -1, 0, 0),
+              "left": ("좌", 0, 1, 0), "right": ("우", 0, -1, 0),
+              "up": ("올리기", 0, 0, 1), "down": ("내리기", 0, 0, -1)}
+VERTICAL = ("up", "down")
+# 한 세션에서 등록 높이 기준으로 허용하는 Z 이동 범위
+Z_TRAVEL_MM = 150.0
 
 
 class Hold:
     """눌림과 해제에 같은 속도 응답을 적용하고 적분한 TCP 위치를 생성한다."""
 
-    def __init__(self, plan, start, direction, taps):
+    def __init__(self, plan, start, direction, taps, speed=None):
         if direction not in DIRECTIONS:
             raise ValueError("한 방향을 선택하세요.")
         self.name, self.start, self.impulses = direction, start, taps
-        self.speed, self.acceleration = plan.speed, plan.cfg["acceleration_mm_s2"]
-        self.ramp_s = plan.ramp_s
+        self.acceleration = plan.cfg["acceleration_mm_s2"]
+        if speed is None:
+            self.speed, self.ramp_s = plan.speed, plan.ramp_s
+        else:
+            self.speed, self.ramp_s = speed, max(2 * DT, 1.5 * speed / self.acceleration)
+        self.z_limits = plan.z_limits
         self.end = self.ticks = self.held_s = None
         self._released = None
         self._heartbeat = monotonic()
@@ -45,8 +53,12 @@ class Hold:
         return self.ramp_s * u**3 * (1 - u / 2)
 
     def _pose(self, mm):
-        _, dx, dy = DIRECTIONS[self.name]
-        return (self.start[0] + mm * dx, self.start[1] + mm * dy, *self.start[2:])
+        _, dx, dy, dz = DIRECTIONS[self.name]
+        z = self.start[2] + mm * dz
+        if dz and self.z_limits is not None:
+            # 허용 범위 끝에서는 그 높이를 유지한다.
+            z = min(max(z, self.z_limits[0]), self.z_limits[1])
+        return (self.start[0] + mm * dx, self.start[1] + mm * dy, z, *self.start[3:])
 
     def samples(self):
         # 제어기 준비가 끝난 첫 샘플부터 센다. 완료된 구간은 기록된 시간으로 재현한다.
@@ -83,6 +95,7 @@ class JogPlan:
             raise ValueError("지원하지 않는 jog_gripper 설정입니다.")
         self.c1 = gripper == "c1_do"
         self.cfg = cfg
+        self.z_limits = None
         if self.c1:
             if execute:
                 raise ValueError("C-1 실기는 현재 위치를 등록하세요.")
@@ -122,7 +135,18 @@ class JogPlan:
         plan = cls(dict(cfg))
         plan.ready = _vector(list(ready) if isinstance(ready, tuple) else ready, 6, "시작점")
         plan.relative = False
+        z = plan.ready[2]
+        floor = cfg.get("jog_z_min_mm")
+        low = z - Z_TRAVEL_MM if floor is None else max(z - Z_TRAVEL_MM, min(floor, z))
+        plan.z_limits = (low, z + Z_TRAVEL_MM)
         return plan
+
+    @property
+    def vertical_speed(self):
+        speed = self.cfg.get("vertical_speed_mm_s")
+        if not _number(speed) or not 0 < speed <= 20:
+            raise ValueError("vertical_speed_mm_s는 0 초과 20 mm/s 이하여야 합니다.")
+        return speed
 
     def set_speed(self, speed):
         """수평 이동 한 구간의 계획값. 생성된 Hold와 수직 구간은 바꾸지 않는다."""
@@ -153,6 +177,9 @@ class JogPlan:
         return period, impulses(shaper, length, ratio, period)
 
     def hold(self, start, direction, shaper, length_mm=None):
+        if direction in VERTICAL:
+            # 줄 방향 이동은 진자를 흔들지 않으므로 셰이퍼 없이 수직 속도로 움직인다.
+            return Hold(self, start, direction, PLAIN, speed=self.vertical_speed)
         _, taps = self.profile(shaper, length_mm)
         return Hold(self, start, direction, taps)
 

@@ -29,32 +29,36 @@ class RegistrationTest(unittest.TestCase):
             with patch.object(w, "probe") as probe:
                 probe.readAllStandardError.return_value = b""
                 probe.readAllStandardOutput.return_value = json.dumps(dict(report="ok", tcp=tcp)).encode()
+                probe.state.return_value = 0
                 w.check.click()
                 self.assertIn("--panel", probe.start.call_args.args[1])
                 w.check_finished(0, 0)
 
         query("FLAT PLATE")
-        self.assertIs(w.steps.action, w.tcp_button)
-        self.assertFalse(w.register_button.isEnabled())
-        query("GripperDA_v1")
-        self.assertIs(w.steps.action, w.register_button)
-        self.assertFalse(w.tcp_button.isEnabled())
-        with patch.object(SetupWorker, "start"), patch.object(JogWorker, "start"):
-            w.register_button.click()
+        self.assertEqual(w.steps.current, 2)
+        self.assertIsNone(w.setup_job)
+        self.assertIn("집기", w.hint.text())
+        with patch.object(SetupWorker, "start") as setup_start, patch.object(JogWorker, "start") as jog_start:
+            # 통신 확인이 정상이면 위치 등록과 세션 시작이 버튼 없이 이어진다.
+            query("GripperDA_v1")
+            setup_start.assert_called_once()
+            self.assertEqual(w.steps.current, 3)
             w.setup_job.pose, w.setup_job.outputs = (300, 0, 200, 0, 180, 0), (0, 0, 1)
             w.setup_job.finished.emit()
-            self.assertEqual(w.steps.current, 4)
-            w.start_button.click()
+            jog_start.assert_called_once()
+            self.assertEqual(w.worker.outputs, (0, 0, 1))
             w.arrived(w.plan.ready)
-            self.assertEqual(w.steps.current, 5)
+            self.assertEqual(w.state, "holding")
+            self.assertEqual(w.steps.current, 3)
             w.failure("TCP 추종 오차 초과 · 위치 5.16 mm > 한도 5 mm · 정지 요청 수락")
             w.ended()
-        self.assertIsNone(w.outputs)
-        self.assertIs(w.steps.action, w.check)
-        self.assertFalse(w.start_button.isEnabled() or w.register_button.isEnabled())
-        self.assertIn("5.16", w.warning.text())
-        query("GripperDA_v1")
-        self.assertTrue(w.register_button.isEnabled() and not w.start_button.isEnabled())
+            self.assertIsNone(w.outputs)
+            self.assertIs(w.steps.action, w.check)
+            self.assertFalse(any(b.isEnabled() for b in w.arrows.values()))
+            self.assertIn("5.16", w.warning.text())
+            query("GripperDA_v1")
+            self.assertEqual(setup_start.call_count, 2)
+        self.assertFalse(w.start_button.isVisible() or w.register_button.isVisible())
 
     def test_registered_pose_has_no_vertical_plan(self):
         cfg = settings()
@@ -77,49 +81,54 @@ class RegistrationTest(unittest.TestCase):
 
     @unittest.skipUnless(find_spec("PyQt5"), "Qt 필요")
     def test_startup_and_confirmation_locks(self):
-        from run_jog import QApplication, JogWindow, JogWorker, QLabel, QMessageBox
+        from run_jog import QApplication, JogWindow, JogWorker, QLabel
 
         app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
         w = JogWindow(settings(), None, execute=True, remote=True)
         self.assertTrue(w.auto_button.text().startswith("main "))
         self.assertFalse(w.auto_button.isEnabled())
-        self.assertTrue(any(label.text().startswith("test_mode ") for label in w.findChildren(QLabel)))
-        self.assertFalse(w.start_button.isEnabled())
-        self.assertTrue(w.tcp_button.isEnabled() and w.register_button.isEnabled())
+        self.assertTrue(any(label.text() == "수동 모드" for label in w.findChildren(QLabel)))
+        self.assertTrue(w.grip_button.isEnabled() and w.release_button.isEnabled())
         w.begin()
         self.assertIsNone(w.worker)
         with patch.object(w, "probe") as probe:
             probe.readAllStandardOutput.return_value = b"servo conflict"
             probe.readAllStandardError.return_value = b""
+            probe.state.return_value = 0
             w.check_finished(2, 0)
-            self.assertFalse(w.tcp_button.isEnabled() or w.register_button.isEnabled())
+            self.assertTrue(w.link_blocked)
+            self.assertIsNone(w.setup_job)
+            # 차단 상태에서도 집기·열기로 툴·TCP·출력을 맞출 수 있다.
+            self.assertTrue(w.grip_button.isEnabled() and w.release_button.isEnabled())
             self.assertTrue(w.check.isEnabled())
-            w.check_finished(0, 0)
-            self.assertTrue(w.tcp_button.isEnabled() and w.register_button.isEnabled())
-            self.assertFalse(w.start_button.isEnabled())
         with self.assertRaises(ValueError):
             JogWorker(w.plan, None, True)
         w.plan = JogPlan.from_ready(settings(), (300, 0, 239, 0, 180, 0))
         w.outputs = (1, 0, 0)
+        w.link_blocked = False
         w.controls("ready")
-        with patch.object(JogWorker, "start") as start, patch.object(QMessageBox, "question") as ask:
-            ask.return_value = QMessageBox.No
-            w.start_button.click()
-            start.assert_not_called()
+        with patch.object(JogWorker, "start") as start, patch.object(w, "prep") as prep:
+            prep.state.return_value = 0
             self.assertFalse(any(b.isEnabled() for b in w.arrows.values()))
-            ask.return_value = QMessageBox.Yes
-            w.start_button.click()
+            w.begin()
             start.assert_called_once()
             self.assertEqual(w.worker.outputs, (1, 0, 0))
             w.arrived(w.plan.ready)
             self.assertTrue(all(b.isEnabled() for b in w.arrows.values()))
-            w.finish_button.click()
+            # 세션 중 열기: 세션을 먼저 닫고, 끝난 뒤 출력을 바꾼다.
+            self.assertTrue(w.release_button.isEnabled())
+            w.release_button.click()
             self.assertIsNone(w.worker.commands.get_nowait())
+            prep.start.assert_not_called()
+            w.error = None
+            w.ended()
+            args = prep.start.call_args.args[1]
+            self.assertEqual(args[args.index("--gripper") + 1], "open")
         w.close()
 
     @unittest.skipUnless(find_spec("PyQt5"), "Qt 필요")
     def test_same_length_profile_for_both_outputs_and_no_grip_or_lower(self):
-        from run_jog import QApplication, JogWindow, JogWorker, QMessageBox
+        from run_jog import QApplication, JogWindow, JogWorker
 
         app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
         for outputs in ((0, 0, 1), (1, 0, 0)):
@@ -127,10 +136,8 @@ class RegistrationTest(unittest.TestCase):
             w.plan = JogPlan.from_ready(settings(), (300, 0, 239, 0, 180, 0))
             w.outputs = outputs
             w.controls("ready")
-            with patch.object(JogWorker, "start"), patch.object(
-                    QMessageBox, "question", return_value=QMessageBox.Yes) as ask:
+            with patch.object(JogWorker, "start"):
                 w.begin()
-                self.assertEqual(ask.call_count, outputs[0])
             w.arrived(w.plan.ready)
             for direction, length in zip(w.arrows, (150, 300, 450, 600)):
                 w.length.setValue(length)
@@ -273,3 +280,64 @@ class ControlTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "다른 ServoL"):
             setup.prepare(True)
         setup.call.assert_not_called()
+
+
+class GripperButtonTest(unittest.TestCase):
+    @unittest.skipUnless(find_spec("PyQt5"), "Qt 필요")
+    def test_grip_and_release_run_prepare_without_dialog(self):
+        from run_jog import QApplication, JogWindow
+        self.app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        w = JogWindow(settings(), None, execute=True)
+        self.addCleanup(w.close)
+        for b, action in ((w.grip_button, "close"), (w.release_button, "open")):
+            with patch.object(w, "prep") as prep:
+                prep.state.return_value = 0
+                b.click()
+                args = prep.start.call_args.args[1]
+                self.assertTrue(args[0].endswith("prepare_robot.py"))
+                self.assertEqual(args[args.index("--gripper") + 1], action)
+                self.assertNotIn("--gripper-only", args)
+            w.controls("ready")
+
+
+class TrackPlotTest(unittest.TestCase):
+    @unittest.skipUnless(find_spec("PyQt5"), "Qt 필요")
+    def test_speed_from_positions(self):
+        from run_jog import QApplication
+        from src.trajectory.track_plot import TrackPlot
+        self.app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        plot = TrackPlot()
+        plot.set_target(10.0, 10.0)
+        for i in range(5):
+            plot.add_sample(("cmd", 10.0 + i * 0.02, (300 + 0.2 * i, 0, 239)))
+            plot.add_sample(("fb", 10.0 + i * 0.1, (300 + 0.95 * i, 0, 239)))
+        self.assertAlmostEqual(plot.command.latest(), 10.0)
+        self.assertAlmostEqual(plot.actual.latest(), 9.5)
+        # 0.5초를 넘는 간격은 같은 이동으로 잇지 않는다.
+        plot.add_sample(("fb", 20.0, (400, 0, 239)))
+        self.assertIsNone(plot.actual.points[-1])
+        plot.set_target(20.0, 0.0)
+        plot.resize(500, 220)
+        plot.grab()
+
+
+class VerticalJogTest(unittest.TestCase):
+    def test_up_down_move_only_z_without_shaper_and_stop_at_limit(self):
+        from src.trajectory.jog import Z_TRAVEL_MM
+        cfg = settings()
+        start = (300., -10., 239., 171.8, 179.02, 172.32)
+        plan = JogPlan.from_ready(cfg, start)
+        for direction, sign in (("up", 1), ("down", -1)):
+            hold = plan.hold(start, direction, "zvd", 150)
+            self.assertEqual(hold.impulses, ((0.0, 1.0),))
+            self.assertEqual(hold.speed, cfg["vertical_speed_mm_s"])
+            pose = hold._pose(20)
+            self.assertEqual(pose[:2], start[:2])
+            self.assertEqual(pose[3:], start[3:])
+            self.assertAlmostEqual(pose[2], start[2] + sign * 20)
+            far = hold._pose(Z_TRAVEL_MM * 3)
+            self.assertAlmostEqual(far[2], start[2] + sign * Z_TRAVEL_MM)
+        floor = JogPlan.from_ready(dict(cfg, jog_z_min_mm=200.), start)
+        self.assertAlmostEqual(floor.hold(start, "down", "zvd")._pose(500)[2], 200.)
+        # 수평 이동은 높이를 바꾸지 않는다.
+        self.assertEqual(plan.hold(start, "forward", "zvd", 150)._pose(30)[2], start[2])
