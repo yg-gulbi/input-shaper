@@ -140,12 +140,12 @@ class ConnectWindow(QWidget):
             text = "별도 터미널에서 sod → sodreal 순서로 실행하세요."
         if self.real.isChecked():
             auto = "실측값 등록 → 준비점·줄 길이 확인 → 파지"
-            jog = "실기 통신 확인 → TCP 확인 → 현재 위치 등록"
+            jog = "실기 통신 확인 → 집기·열기 → 방향 버튼"
         self.help.setText(text if shared else text + "\n이미 실행 중이면 추가로 켜지 마세요.")
         self.help.setMinimumHeight(self.help.fontMetrics().lineSpacing() * 2 + 6)
         self.next_steps.setText(
             f'<table cellspacing="2"><tr><td width="126"><b>main · 자동</b></td><td>{auto}</td></tr>'
-            f'<tr><td><b>test_mode · 수동</b></td><td>{jog}</td></tr></table>')
+            f'<tr><td><b>수동 모드</b></td><td>{jog}</td></tr></table>')
         self.connect_button.setText(CONNECT)
         self.report.setMinimumHeight(0)
         self.report.setStyleSheet("")

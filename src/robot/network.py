@@ -6,7 +6,7 @@ import os
 
 
 def main_controller(cfg, jog):
-    """실기 main은 등록된 C-1 test_mode와 같은 제어기만 사용한다."""
+    """실기 main은 등록된 C-1 수동 모드와 같은 제어기만 사용한다."""
     if (jog.get("robot_namespace") != "/dsr01" or jog.get("jog_gripper") != "c1_do"
             or jog.get("tcp_name") != "GripperDA_v1" or jog.get("tool_name") != "Tool Weight"
             or (jog.get("remote_ros") or {}).get("domain_id") != 10):

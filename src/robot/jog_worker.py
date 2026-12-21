@@ -2,6 +2,7 @@
 
 import csv
 import logging
+import sys
 from queue import Empty, Queue
 from threading import Event
 from time import monotonic
@@ -9,7 +10,11 @@ from time import monotonic
 from PyQt5.QtCore import QThread, pyqtSignal
 
 from src.trajectory.jog import Hold
+from src.trajectory.real_route import RouteTrip
 from src.trajectory.straight import DT, timed_samples
+
+# 화면 스레드가 GIL을 오래 잡으면 10 ms 위치 명령이 늦어 안전 정지된다(2026-12-18 실기 11.4 ms).
+sys.setswitchinterval(0.0005)
 
 
 class SetupWorker(QThread):
@@ -49,8 +54,10 @@ class SetupWorker(QThread):
 
 class JogWorker(QThread):
     progress = pyqtSignal(tuple)
+    tracked = pyqtSignal(tuple)
     status = pyqtSignal(str)
     arrived = pyqtSignal(tuple)
+    reached = pyqtSignal(tuple)   # 자동 주행 중 꼭짓점 도착
     failed = pyqtSignal(str)
 
     def __init__(self, plan, folder, execute, virtual=False, *, outputs=None):
@@ -78,10 +85,13 @@ class JogWorker(QThread):
         if self.arm:
             self.arm.move(part, self.trace)
         else:
-            for i, (_, pose) in enumerate(timed_samples(part, monotonic(), self.cancelled.wait)):
+            start = monotonic()
+            for i, (t, pose) in enumerate(timed_samples(part, start, self.cancelled.wait)):
                 self._check()
                 if i % 3 == 0:
                     self.progress.emit(pose)
+                if i % 5 == 0:
+                    self.tracked.emit(("cmd", start + t, tuple(pose)))
             self.progress.emit(part.end)
         self._check()
         with (self.folder / "plan.csv").open("a", newline="") as f:
@@ -95,7 +105,7 @@ class JogWorker(QThread):
         if self.arm:
             self._save_trace()
         logging.info("complete=%s end=%s duration_s=%.2f held_s=%s", part.name, part.end,
-                     part.ticks * DT, part.held_s)
+                     part.ticks * DT, getattr(part, "held_s", None))
 
     def _save_trace(self):
         if self.trace:
@@ -114,8 +124,17 @@ class JogWorker(QThread):
                 continue
             if part is None:
                 return
+            if isinstance(part, RouteTrip):
+                # 실물 미로 자동 주행: 꼭짓점마다 멈추며 같은 높이·자세로 이동한다.
+                logging.info("route=%s points=%s length_mm=%.1f tight=%s",
+                             part.name, part.points, part.length_mm, part.tight)
+                for segment in part.parts:
+                    self._move(segment)
+                    self.reached.emit(segment.end)
+                self.arrived.emit(part.end)
+                continue
             if not isinstance(part, Hold):
-                raise ValueError("수평 전용 세션에서는 방향 버튼만 사용할 수 있습니다.")
+                raise ValueError("이 세션에서는 방향 버튼과 실물 미로 주행만 사용할 수 있습니다.")
             self._move(part)
             self.arrived.emit(part.end)
 
@@ -134,14 +153,15 @@ class JogWorker(QThread):
                     from src.simulation.arm import VirtualArm
                     node = rclpy.create_node("pendulum_jog", namespace=self.plan.cfg["robot_namespace"])
                     arm = VirtualArm(node, self.plan.cfg, cancelled=self.cancelled.is_set,
-                                     progress=self.progress.emit)
+                                     progress=self.progress.emit, tracking=self.tracked.emit)
                     pose = arm.ready()
                     self.arm = arm
                     self.arrived.emit(pose)
                     self._commands()
                     return
                 node = rclpy.create_node("pendulum_jog")
-                options = dict(cancelled=self.cancelled.is_set, progress=self.progress.emit)
+                options = dict(cancelled=self.cancelled.is_set, progress=self.progress.emit,
+                               tracking=self.tracked.emit)
                 cfg = dict(self.plan.cfg, _diagnostics_folder=self.folder)
                 if self.plan.c1:
                     from src.robot.c1 import C1Arm

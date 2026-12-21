@@ -9,7 +9,7 @@ from pathlib import Path
 import signal
 import sys
 
-from PyQt5.QtCore import Qt, QElapsedTimer, QTimer
+from PyQt5.QtCore import Qt, QElapsedTimer, QTimer, pyqtSignal
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (QApplication, QButtonGroup, QComboBox, QWidget, QDoubleSpinBox, QHBoxLayout, QMessageBox,
                              QDialog, QProgressBar, QShortcut, QVBoxLayout)
@@ -56,6 +56,7 @@ def mm(value):
 
 
 class MainWindow(QWidget):
+    route_requested = pyqtSignal(str)   # "goal" | "home" · 실물 미로 주행은 수동 모드 세션에서 실행
     def __init__(self, cfg, rate=4, parent=None, *, virtual=False, execute=False, folder=None):
         super().__init__(parent)
         if virtual and execute:
@@ -124,6 +125,17 @@ class MainWindow(QWidget):
         legend.setAlignment(Qt.AlignCenter)
         left.addWidget(legend)
         self.legend = legend
+        self.route_buttons = []
+        if execute and not cfg.get("_controller"):
+            real = QHBoxLayout()
+            real.addWidget(label("실물 미로 (사진 지도)", "heading"))
+            real.addStretch()
+            for which, text in (("goal", "목표 구멍으로"), ("home", "출발지로 복귀")):
+                b = button(text, lambda _=False, w=which: self.route_requested.emit(w), "reset")
+                b.setToolTip("수동 모드 세션을 열고 현재 위치에서 벽을 피하는 경로로 주행합니다. 현재 높이·자세 유지.")
+                self.route_buttons.append(b)
+                real.addWidget(b)
+            left.addLayout(real)
         if execute:
             self.guide = label("", "report")
             self.guide.setWordWrap(True)
@@ -297,10 +309,14 @@ class MainWindow(QWidget):
                 n = sum(self.cfg.get(key) is not None for key, _, _ in rows)
                 fields = ", ".join(title.split(" · ")[0] for _, title, _ in rows)
                 sections.append(f"<p><b>{name}　{n} / {len(rows)}</b><br>{fields}</p>")
-            self.guide.setText("<h3>실물 기준으로 아래 항목을 등록하세요.</h3>" + "".join(sections)
-                               + "<p style='color:#1957c7'>방향 버튼만 쓰려면 상단의 <b>test_mode</b>를 선택하세요."
-                               "<br>수동에서 등록한 위치는 자동 주행에 사용되지 않습니다.</p>")
-            self.message.setText("‘실측값 등록’을 눌러 자동 주행을 준비하세요.")
+            real = ("<h3>실물 미로 자동 주행은 등록 없이 바로 쓸 수 있습니다.</h3>"
+                    "<p>바로 위 <b>목표 구멍으로</b> · <b>출발지로 복귀</b> 버튼을 누르면 수동 모드에서 "
+                    "현재 위치부터 벽을 피해 주행합니다. 지도: maze/real/map_20261218.json</p>"
+                    if self.route_buttons else "")
+            self.guide.setText(real + "<hr><p style='color:#576f8e'><b>[가상 미로 A1~D4 전용]</b> "
+                               "생성 미로로 파지·입구 배치부터 하려면 아래 항목을 등록하세요.</p>"
+                               + "".join(sections))
+            self.message.setText("실물 미로: 왼쪽 위 ‘목표 구멍으로’ / ‘출발지로 복귀’ · 가상 미로: ‘실측값 등록’")
             self.hint.setText(self.setup_error if count else "미로와 공 → 손잡이 파지점 → 작업 범위 순으로 입력하세요.")
             self.setup_text.setText("실기 좌표와 실물 미로를 먼저 등록하세요.")
             self.route_text.setText("화면에서 등록한 값은 이 창에서만 유지됩니다. 등록만으로는 로봇이 움직이지 않습니다.")
@@ -360,7 +376,7 @@ class MainWindow(QWidget):
 
     def preparation_hint(self):
         if self.execute:
-            return "빈 그리퍼 열림 · Tool Weight · GripperDA_v1 필요. TCP 전환은 상단 test_mode에서 가능합니다."
+            return "빈 그리퍼 열림 · Tool Weight · GripperDA_v1 필요. 툴·TCP는 상단 수동 모드의 집기·열기에서 함께 맞춥니다."
         return "파지 후 XY를 정렬하고 밑면을 5 mm만 띄웁니다. A1 도착 전에는 주행이 잠깁니다."
 
     def setup_changed(self):
@@ -395,6 +411,8 @@ class MainWindow(QWidget):
         if self.execute:
             self.measure.setEnabled(not busy and not self.run.current and not self.run.interrupted)
         self.test_button.setEnabled(not busy and not self.closing)
+        for b in self.route_buttons:
+            b.setEnabled(not busy and not self.closing)
         for field in (self.length, self.block):
             field.setEnabled(not busy and not self.run.current and not self.run.interrupted
                              and not self.setup_error and (not self.execute or field is self.length))
